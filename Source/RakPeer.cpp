@@ -2797,6 +2797,84 @@ void RakPeer::OnConnectionRequest( RakPeer::RemoteSystemStruct *remoteSystem, un
 		}
 	}
 }
+
+#else
+bool RakPeer::HandleConnectionResponse(const PlayerID playerId, const char* data, int length)
+{
+	if (data == 0 || length <= 0)
+		return false;
+
+	const unsigned char packetId = (unsigned char)data[0];
+	// This build never accepts incoming connections, even while an outgoing request is pending.
+	if (packetId == ID_OPEN_CONNECTION_REQUEST && length == 3)
+		return true;
+
+	const bool cookie = packetId == ID_OPEN_CONNECTION_COOKIE && length == 3;
+	const bool rejected = length <= 2 && (packetId == ID_CONNECTION_ATTEMPT_FAILED
+		|| packetId == ID_CONNECTION_BANNED || packetId == ID_NO_FREE_INCOMING_CONNECTIONS);
+	if (!cookie && !rejected)
+		return false;
+
+	bool found = false;
+	RequestedConnectionStruct* first = requestedConnectionList.ReadLock();
+	RequestedConnectionStruct* request = first;
+	while (request)
+	{
+		if (request->actionToTake == RequestedConnectionStruct::CONNECT && request->playerId == playerId)
+		{
+			found = true;
+			if (cookie)
+				break;
+
+			delete [] request->data;
+			request->data = 0;
+			if (request == first)
+			{
+				requestedConnectionList.ReadUnlock();
+				first = requestedConnectionList.ReadLock();
+				request = first;
+			}
+			else
+			{
+				request->playerId = UNASSIGNED_PLAYER_ID;
+				request = requestedConnectionList.ReadLock();
+			}
+			continue;
+		}
+		request = requestedConnectionList.ReadLock();
+	}
+	if (first)
+		requestedConnectionList.CancelReadLock(first);
+
+	if (!found)
+		return true;
+
+	for (unsigned i = 0; i < messageHandlerList.Size(); ++i)
+		messageHandlerList[i]->OnDirectSocketReceive(data, length * 8, playerId);
+
+	if (cookie)
+	{
+		const uint16_t value = ((uint16_t)(unsigned char)data[1]
+			| ((uint16_t)(unsigned char)data[2] << 8)) ^ SAMPRakNet::SAMP_PETARDED;
+		char response[3];
+		response[0] = ID_OPEN_CONNECTION_REQUEST;
+		response[1] = (char)(value & 0xFF);
+		response[2] = (char)(value >> 8);
+		for (unsigned i = 0; i < messageHandlerList.Size(); ++i)
+			messageHandlerList[i]->OnDirectSocketSend(response, sizeof(response) * 8, playerId);
+		SocketLayer::Instance()->SendTo(connectionSocket, response, sizeof(response), playerId.binaryAddress, playerId.port);
+	}
+	else
+	{
+		Packet* packet = AllocPacket(1);
+		packet->data[0] = packetId;
+		packet->bitSize = 8;
+		packet->playerId = playerId;
+		packet->playerIndex = (PlayerIndex)-1;
+		AddPacketToProducer(packet);
+	}
+	return true;
+}
 #endif
 
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -3927,6 +4005,9 @@ namespace RakNet
 	void ProcessNetworkPacket( const unsigned int binaryAddress, const unsigned short port, const char *data, const int length, RakPeer *rakPeer )
 	#endif
 	{
+		if (data == 0 || length <= 0)
+			return;
+
 #ifndef OPENMP_CLIENT_BUILD
 		static RakNetTime minConnectionTick;
 		static RakNetTime minConnectionLogTick;
@@ -3939,7 +4020,10 @@ namespace RakNet
 		playerId.binaryAddress = binaryAddress;
 		playerId.port = port;
 
-#ifndef OPENMP_CLIENT_BUILD
+#ifdef OPENMP_CLIENT_BUILD
+		if (rakPeer->HandleConnectionResponse(playerId, data, length))
+			return;
+#else
 		const bool needsBanCheck = (data[0] == ID_OPEN_CONNECTION_REQUEST || data[0] == ID_OPEN_CONNECTION_REPLY || data[0] == ID_CONNECTION_ATTEMPT_FAILED);
 
 	#if !defined(_COMPATIBILITY_1)
@@ -4487,7 +4571,7 @@ namespace RakNet
 
 				rcs->requestsMade++;
 				rcs->nextRequestTime=timeMS+1000;
-				char c[3];
+				char c[3] = { 0 };
 				c[0] = ID_OPEN_CONNECTION_REQUEST;
 				c[1] = 0; // Pad - apparently some routers block 1 byte packets
 

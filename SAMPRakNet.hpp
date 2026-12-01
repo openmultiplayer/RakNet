@@ -229,6 +229,9 @@ public:
 		const char* data,
 		RakNet::RakNetTime& minConnectionTick,
 		RakNet::RakNetTime& minConnectionLogTick);
+#else
+	// Output must not overlap src and must have MAXIMUM_MTU_SIZE bytes, including the checksum.
+	static bool Encrypt(uint8_t const* src, int len, uint16_t port, uint8_t* output);
 #endif
 
 	static void SetTimeout(unsigned int timeout) { timeout_ = timeout; }

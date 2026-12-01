@@ -751,6 +751,8 @@ namespace RakNet
 		void ReserveSlots(unsigned short count) override;
 
 		friend bool __stdcall ProcessBan(RakPeer* rakPeer, PlayerID playerId, const char* data, const int length);
+#else
+		bool HandleConnectionResponse(const PlayerID playerId, const char* data, int length);
 #endif
 
 		//DataStructures::AVLBalancedBinarySearchTree<RPCNode> rpcTree;

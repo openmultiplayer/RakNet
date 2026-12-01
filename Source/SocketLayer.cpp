@@ -453,6 +453,14 @@ int SocketLayer::SendTo( SOCKET s, const char *data, int length, unsigned int bi
 		return -1;
 	}
 
+#ifdef OPENMP_CLIENT_BUILD
+	uint8_t encrypted[MAXIMUM_MTU_SIZE];
+	if (!SAMPRakNet::Encrypt((const uint8_t*)data, length, port, encrypted))
+	{
+		return -1;
+	}
+#endif
+
 	int len;
 	sockaddr_in sa;
 	sa.sin_port = htons( port );
@@ -482,7 +490,7 @@ int SocketLayer::SendTo( SOCKET s, const char *data, int length, unsigned int bi
 			len = sendto(s, (char*)encrypted, length, 0, (const sockaddr*)&sa, sizeof(struct sockaddr_in));
 		}
 #else
-		len = sendto(s, data, length, 0, (const sockaddr*)&sa, sizeof(struct sockaddr_in));
+		len = sendto(s, (const char*)encrypted, length + 1, 0, (const sockaddr*)&sa, sizeof(struct sockaddr_in));
 #endif
 	}
 	while ( len == 0 );
