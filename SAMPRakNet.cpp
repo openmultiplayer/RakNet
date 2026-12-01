@@ -9,18 +9,20 @@
 #include <SocketLayer.h>
 #include <PacketEnumerations.h>
 
+unsigned int SAMPRakNet::timeout_ = 10000;
+float SAMPRakNet::minimumSendBitsPerSecond_ = 96000.0f;
+
+#ifndef OPENMP_CLIENT_BUILD
 uint8_t SAMPRakNet::decryptBuffer_[MAXIMUM_MTU_SIZE];
 uint8_t SAMPRakNet::encryptBuffer_[MAXIMUM_MTU_SIZE];
 uint32_t SAMPRakNet::token_;
 uint16_t SAMPRakNet::portNumber = 7777;
 Query* SAMPRakNet::query_ = nullptr;
-unsigned int SAMPRakNet::timeout_ = 10000;
 unsigned int SAMPRakNet::minConnectionTime_ = 0;
 unsigned int SAMPRakNet::messagesLimit_ = 500;
 unsigned int SAMPRakNet::messageHoleLimit_ = 3000;
 unsigned int SAMPRakNet::acksLimit_ = 3000;
 unsigned int SAMPRakNet::networkLimitsBanTime_ = 60000;
-float SAMPRakNet::minimumSendBitsPerSecond_ = 96000.0f;
 bool SAMPRakNet::logCookies_ = false;
 ICore* SAMPRakNet::core_ = nullptr;
 FlatHashSet<uint32_t> SAMPRakNet::incomingConnections_;
@@ -747,3 +749,4 @@ bool SAMPRakNet::OnConnectionRequest(
 
     return true;
 }
+#endif

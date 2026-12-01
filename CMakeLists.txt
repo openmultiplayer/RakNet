@@ -1,3 +1,6 @@
+
+option(OPENMP_CLIENT_BUILD "Build RakNet without server-side integration" OFF)
+
 if(WIN32)
 	add_definitions(
 		-D_CRT_SECURE_NO_WARNINGS
@@ -50,7 +53,16 @@ target_include_directories(raknet
 )
 
 if (WIN32)
-	target_link_libraries(raknet Ws2_32 OMP-SDK)
+	target_link_libraries(raknet Ws2_32)
+endif()
+
+if (OPENMP_CLIENT_BUILD)
+	target_compile_definitions(raknet PUBLIC OPENMP_CLIENT_BUILD)
+	target_compile_features(raknet PUBLIC cxx_std_17)
+	if (NOT WIN32)
+		find_package(Threads REQUIRED)
+		target_link_libraries(raknet Threads::Threads)
+	endif()
 else()
 	target_link_libraries(raknet OMP-SDK)
 endif()
