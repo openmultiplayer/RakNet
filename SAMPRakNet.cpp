@@ -750,6 +750,64 @@ bool SAMPRakNet::OnConnectionRequest(
     return true;
 }
 #else
+#include <SHA1.h>
+
+bool SAMPRakNet::GenerateAuthResponse(const char* challenge, unsigned int length, char (&output)[AUTH_RESPONSE_LENGTH + 1])
+{
+	if (challenge == nullptr || length > UINT8_MAX)
+	{
+		return false;
+	}
+
+	// Legacy challenges are C strings, even when the declared size includes bytes after a NUL.
+	const void* terminator = std::memchr(challenge, 0, length);
+	if (terminator != nullptr)
+	{
+		length = static_cast<unsigned int>(static_cast<const char*>(terminator) - challenge);
+	}
+
+	unsigned char input[UINT8_MAX];
+	std::memcpy(input, challenge, length);
+	RakNet::CSHA1 sha1;
+	sha1.Update(input, length);
+	sha1.Final();
+	unsigned char digest[SHA1_LENGTH];
+	sha1.GetHash(digest);
+
+	// Fixed legacy protocol data; no game memory, archive or native side effects are needed.
+	static const uint8_t transform[100] = {
+		0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+		0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x80,
+		0x08, 0x06, 0x00, 0x00, 0x00, 0xE4, 0xB5, 0xB7, 0x0A, 0x00, 0x00, 0x00,
+		0x09, 0x70, 0x48, 0x59, 0x73, 0x00, 0x00, 0x0B, 0x13, 0x00, 0x00, 0x0B,
+		0x13, 0x01, 0x00, 0x9A, 0x9C, 0x18, 0x00, 0x00, 0x00, 0x04, 0x67, 0x41,
+		0x4D, 0x41, 0x00, 0x00, 0xB1, 0x8E, 0x7C, 0xFB, 0x51, 0x93, 0x00, 0x00,
+		0x00, 0x20, 0x63, 0x48, 0x52, 0x4D, 0x00, 0x00, 0x7A, 0x25, 0x00, 0x00,
+		0x80, 0x83, 0x00, 0x00, 0xF9, 0xFF, 0x00, 0x00, 0x80, 0xE9, 0x00, 0x00,
+		0x75, 0x30, 0x00, 0x00
+	};
+
+	static const uint8_t salt[SHA1_LENGTH] = {
+		0xFF, 0x25, 0x34, 0x39, 0x4D, 0x00, 0x90, 0x90, 0x90, 0x90,
+		0x56, 0x57, 0x50, 0x8B, 0x44, 0x24, 0x14, 0x8D, 0x0C, 0x80
+	};
+
+	static const uint8_t xorValues[4] = { 0x2F, 0x45, 0x6F, 0xDB };
+	static const char hex[] = "0123456789ABCDEF";
+	for (unsigned int i = 0; i < SHA1_LENGTH; ++i)
+	{
+		uint8_t value = digest[(i & ~3u) + 3 - (i & 3)];
+		for (uint8_t entry : transform)
+			value ^= entry ^ xorValues[i / 5];
+		value ^= salt[i];
+		output[i * 2] = hex[value >> 4];
+		output[i * 2 + 1] = hex[value & 15];
+	}
+
+	output[AUTH_RESPONSE_LENGTH] = 0;
+	return true;
+}
+
 bool SAMPRakNet::Encrypt(uint8_t const* src, int len, uint16_t port, uint8_t* output)
 {
 	if (src == nullptr || output == nullptr || len <= 0 || len >= MAXIMUM_MTU_SIZE)
@@ -787,6 +845,7 @@ bool SAMPRakNet::Encrypt(uint8_t const* src, int len, uint16_t port, uint8_t* ou
 			output[i + 1] ^= portKey;
 		}
 	}
+
 	output[0] = checksum;
 	return true;
 }

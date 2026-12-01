@@ -753,6 +753,7 @@ namespace RakNet
 		friend bool __stdcall ProcessBan(RakPeer* rakPeer, PlayerID playerId, const char* data, const int length);
 #else
 		bool HandleConnectionResponse(const PlayerID playerId, const char* data, int length);
+		bool HandleAuthKey(RemoteSystemStruct* remoteSystem, const unsigned char* data, int bitSize);
 #endif
 
 		//DataStructures::AVLBalancedBinarySearchTree<RPCNode> rpcTree;

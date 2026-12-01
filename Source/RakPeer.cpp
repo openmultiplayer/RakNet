@@ -2799,6 +2799,36 @@ void RakPeer::OnConnectionRequest( RakPeer::RemoteSystemStruct *remoteSystem, un
 }
 
 #else
+bool RakPeer::HandleAuthKey(RemoteSystemStruct* remoteSystem, const unsigned char* data, int bitSize)
+{
+	if (remoteSystem == 0 || !remoteSystem->weInitiatedTheConnection
+		|| (remoteSystem->connectMode != RemoteSystemStruct::REQUESTED_CONNECTION
+			&& remoteSystem->connectMode != RemoteSystemStruct::CONNECTED)
+		|| data == 0 || bitSize < 16 || data[0] != ID_AUTH_KEY)
+	{
+		return false;
+	}
+
+	const unsigned int length = data[1];
+	if (bitSize < static_cast<int>((length + 2) * 8))
+	{
+		return false;
+	}
+
+	char response[SAMPRakNet::AUTH_RESPONSE_LENGTH + 1];
+	if (!SAMPRakNet::GenerateAuthResponse(reinterpret_cast<const char*>(data + 2), length, response))
+	{
+		return false;
+	}
+
+	RakNet::BitStream packet;
+	packet.Write(static_cast<unsigned char>(ID_AUTH_KEY));
+	packet.Write(static_cast<unsigned char>(SAMPRakNet::AUTH_RESPONSE_LENGTH));
+	packet.Write(response, SAMPRakNet::AUTH_RESPONSE_LENGTH);
+	SendImmediate(reinterpret_cast<char*>(packet.GetData()), packet.GetNumberOfBitsUsed(), SYSTEM_PRIORITY, RELIABLE, 0, remoteSystem->playerId, false, false, RakNet::GetTimeNS());
+	return true;
+}
+
 bool RakPeer::HandleConnectionResponse(const PlayerID playerId, const char* data, int length)
 {
 	if (data == 0 || length <= 0)
@@ -5177,6 +5207,13 @@ namespace RakNet
 									delete [] data;
 							}
 						}
+#ifdef OPENMP_CLIENT_BUILD
+						else if (data[0] == ID_AUTH_KEY)
+						{
+							HandleAuthKey(remoteSystem, data, bitSize);
+							delete[] data;
+						}
+#endif
 						else if (data[0] == (unsigned char)ID_CONNECTION_LOST)
 						{
 							// Do nothing - packet is received through network.

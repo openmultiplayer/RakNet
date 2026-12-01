@@ -230,6 +230,9 @@ public:
 		RakNet::RakNetTime& minConnectionTick,
 		RakNet::RakNetTime& minConnectionLogTick);
 #else
+	static constexpr unsigned int AUTH_RESPONSE_LENGTH = 40;
+	static bool GenerateAuthResponse(const char* challenge, unsigned int length, char (&output)[AUTH_RESPONSE_LENGTH + 1]);
+
 	// Output must not overlap src and must have MAXIMUM_MTU_SIZE bytes, including the checksum.
 	static bool Encrypt(uint8_t const* src, int len, uint16_t port, uint8_t* output);
 #endif
