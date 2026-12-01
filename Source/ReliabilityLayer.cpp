@@ -1959,12 +1959,14 @@ InternalPacket* ReliabilityLayer::CreateInternalPacketFromBitStream( RakNet::Bit
 			return 0;
 		}
 
-#if defined(_DEBUG) && !defined(OPENMP_CLIENT_BUILD)
+#ifndef OPENMP_CLIENT_BUILD
+#ifdef _DEBUG
 		SAMPRakNet::GetCore()->logLn(LogLevel::Warning, "dropping a split packet from client");
 #endif
 
 		internalPacketPool.ReleasePointer(internalPacket);
 		return 0;
+#endif
 	}
 	else
 	{
