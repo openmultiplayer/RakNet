@@ -476,11 +476,6 @@ namespace RakNet
 		/// \sa RakNetStatistics.h
 		RakNetStatisticsStruct * GetStatistics( const PlayerID playerId ) override;
 
-		/// Reserves a number of connection slots for internal use (e.g., NPCs).
-		/// Reserved slots are subtracted from the maximum peer limit when accepting new connections.
-		/// \param[in] count: The number of slots to reserve.
-		void ReserveSlots(unsigned short count) override;
-
 		// --------------------------------------------------------------------------------------------EVERYTHING AFTER THIS COMMENT IS FOR INTERNAL USE ONLY--------------------------------------------------------------------------------------------
 		/// \internal
 		RPCMap *GetRPCMap( const PlayerID playerId) override;
@@ -513,7 +508,9 @@ namespace RakNet
 			bool setAESKey; /// true if security is enabled.
 			RPCMap rpcMap; /// Mapping of RPC calls to single byte integers to save transmission bandwidth.
 			enum ConnectMode {NO_ACTION, DISCONNECT_ASAP, DISCONNECT_ASAP_SILENTLY, DISCONNECT_ON_NO_ACK, REQUESTED_CONNECTION, HANDLING_CONNECTION_REQUEST, UNVERIFIED_SENDER, SET_ENCRYPTION_ON_MULTIPLE_16_BYTE_PACKET, CONNECTED} connectMode;
+#ifndef OPENMP_CLIENT_BUILD
 			SAMPRakNet::RemoteSystemData sampData;
+#endif
 			bool isLogon;
 		};
 
@@ -534,8 +531,6 @@ namespace RakNet
 		friend void* UpdateNetworkLoop( void* arguments );
 	#endif
 
-		friend bool __stdcall ProcessBan(RakPeer* rakPeer, PlayerID playerId, const char* data, const int length);
-
 		// This is done to provide custom RPC handling when in a blocking RPC
 		Packet* ReceiveIgnoreRPC( void );
 
@@ -547,12 +542,6 @@ namespace RakNet
 		/// \param[in] playerID The player identifier 
 		/// \return 0 if none
 		RemoteSystemStruct *GetRemoteSystemFromPlayerID( const PlayerID playerID, bool calledFromNetworkThread, bool onlyActive) const;
-		///Parse out a connection request packet
-		void ParseConnectionRequestPacket( RakPeer::RemoteSystemStruct *remoteSystem, PlayerID playerId, const char *data, int byteSize);
-		bool ParseConnectionAuthPacket(RakPeer::RemoteSystemStruct* remoteSystem, PlayerID playerId, unsigned char* data, int byteSize);
-		///When we get a connection request from an ip / port, accept it unless full
-		void OnConnectionRequest( RakPeer::RemoteSystemStruct *remoteSystem, unsigned char *AESKey, bool setAESKey );
-		void AcceptConnectionRequest(RakPeer::RemoteSystemStruct* remoteSystem);
 		///Send a reliable disconnect packet to this player and disconnect them when it is delivered
 		void NotifyAndFlagForDisconnect( const PlayerID playerId, bool performImmediate, unsigned char orderingChannel );
 		///Returns how many remote systems initiated a connection to us
@@ -578,8 +567,12 @@ namespace RakNet
 		/// \param[in] playerId The sender of the packet 
 		void HandleRPCReplyPacket( const char *data, int length, PlayerID playerId );
 
-	#ifdef __USE_IO_COMPLETION_PORTS
+#ifndef OPENMP_CLIENT_BUILD
+		///Store reserved slots, for the times slots are taken outside of RakNet
+		unsigned short reservedSlots;
+#endif
 
+	#ifdef __USE_IO_COMPLETION_PORTS
 		bool SetupIOCompletionPortSocket( int index );
 	#endif
 		///Set this to true to terminate the Peer thread execution 
@@ -592,9 +585,6 @@ namespace RakNet
 
 		///Store number of active peers.
 		unsigned short activePeersCount;
-
-		///Store reserved slots, for the times slots are taken outside of RakNet
-		unsigned short reservedSlots;
 
 		//05/02/06 Just using maximumNumberOfPeers instead
 		///Store the maximum number of peers able to connect, including reserved connection slots for pings, etc.
@@ -746,6 +736,25 @@ namespace RakNet
 		void ClearBufferedCommands(void);
 		void ClearRequestedConnectionList(void);
 		void AddPacketToProducer(Packet *p);
+
+#ifndef OPENMP_CLIENT_BUILD
+		///Parse out a connection request packet
+		void ParseConnectionRequestPacket( RakPeer::RemoteSystemStruct *remoteSystem, PlayerID playerId, const char *data, int byteSize);
+		bool ParseConnectionAuthPacket(RakPeer::RemoteSystemStruct* remoteSystem, PlayerID playerId, unsigned char* data, int byteSize);
+		///When we get a connection request from an ip / port, accept it unless full
+		void OnConnectionRequest( RakPeer::RemoteSystemStruct *remoteSystem, unsigned char *AESKey, bool setAESKey );
+		void AcceptConnectionRequest(RakPeer::RemoteSystemStruct* remoteSystem);
+
+		/// Reserves a number of connection slots for internal use (e.g., NPCs).
+		/// Reserved slots are subtracted from the maximum peer limit when accepting new connections.
+		/// \param[in] count: The number of slots to reserve.
+		void ReserveSlots(unsigned short count) override;
+
+		friend bool __stdcall ProcessBan(RakPeer* rakPeer, PlayerID playerId, const char* data, const int length);
+#else
+		bool HandleConnectionResponse(const PlayerID playerId, const char* data, int length);
+		bool HandleAuthKey(RemoteSystemStruct* remoteSystem, const unsigned char* data, int bitSize);
+#endif
 
 		//DataStructures::AVLBalancedBinarySearchTree<RPCNode> rpcTree;
 		RPCMap rpcMap; // Can't use StrPtrHash because runtime insertions will screw up the indices

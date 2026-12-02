@@ -177,7 +177,6 @@ RakPeer::RakPeer()
 	maximumIncomingConnections = 0;
 	maximumNumberOfPeers = 0;
 	activePeersCount = 0;
-	reservedSlots = 0;
 	//remoteSystemListSize=0;
 	remoteSystemList = 0;
 	bytesSentPerSecond = bytesReceivedPerSecond = 0;
@@ -194,6 +193,10 @@ RakPeer::RakPeer()
 	router=0;
 	splitMessageProgressInterval=0;
 	unreliableTimeout=0;
+
+#ifndef OPENMP_CLIENT_BUILD
+	reservedSlots = 0;
+#endif
 
 #if defined (_WIN32) && defined(USE_WAIT_FOR_MULTIPLE_EVENTS)
 	recvEvent = INVALID_HANDLE_VALUE;
@@ -293,7 +296,10 @@ bool RakPeer::Initialize( unsigned short maxConnections, unsigned short localPor
 		// Clear the lookup table.  Safe to call from the user thread since the network thread is now stopped
 		remoteSystemLookup.Clear();
 		activePeersCount = 0;
+
+#ifndef OPENMP_CLIENT_BUILD
 		reservedSlots = 0;
+#endif
 	}
 
 	// For histogram statistics
@@ -700,7 +706,10 @@ void RakPeer::Disconnect( unsigned int blockDuration, unsigned char orderingChan
 	maximumNumberOfPeers = 0;
 	//remoteSystemListSize = 0;
 	activePeersCount = 0;
+
+#ifndef OPENMP_CLIENT_BUILD
 	reservedSlots = 0;
+#endif
 
 	// Free any packets the user didn't deallocate
 	Packet **packet;
@@ -2523,11 +2532,6 @@ RakNetStatisticsStruct * RakPeer::GetStatistics( const PlayerID playerId )
 	return 0;
 }
 
-void RakPeer::ReserveSlots(unsigned short count)
-{
-	reservedSlots = count;
-}
-
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 /*
 void RakPeer::RemoveFromRequestedConnectionsList( const PlayerID playerId )
@@ -2666,6 +2670,12 @@ RakPeer::RemoteSystemStruct *RakPeer::GetRemoteSystemFromPlayerID( const PlayerI
 
 	return 0;
 }
+#ifndef OPENMP_CLIENT_BUILD
+void RakPeer::ReserveSlots(unsigned short count)
+{
+	reservedSlots = count;
+}
+
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 void RakPeer::ParseConnectionRequestPacket( RakPeer::RemoteSystemStruct *remoteSystem, PlayerID playerId, const char *data, int byteSize )
 {
@@ -2788,6 +2798,115 @@ void RakPeer::OnConnectionRequest( RakPeer::RemoteSystemStruct *remoteSystem, un
 	}
 }
 
+#else
+bool RakPeer::HandleAuthKey(RemoteSystemStruct* remoteSystem, const unsigned char* data, int bitSize)
+{
+	if (remoteSystem == 0 || !remoteSystem->weInitiatedTheConnection
+		|| (remoteSystem->connectMode != RemoteSystemStruct::REQUESTED_CONNECTION
+			&& remoteSystem->connectMode != RemoteSystemStruct::CONNECTED)
+		|| data == 0 || bitSize < 16 || data[0] != ID_AUTH_KEY)
+	{
+		return false;
+	}
+
+	const unsigned int length = data[1];
+	if (bitSize < static_cast<int>((length + 2) * 8))
+	{
+		return false;
+	}
+
+	char response[SAMPRakNet::AUTH_RESPONSE_LENGTH + 1];
+	if (!SAMPRakNet::GenerateAuthResponse(reinterpret_cast<const char*>(data + 2), length, response))
+	{
+		return false;
+	}
+
+	RakNet::BitStream packet;
+	packet.Write(static_cast<unsigned char>(ID_AUTH_KEY));
+	packet.Write(static_cast<unsigned char>(SAMPRakNet::AUTH_RESPONSE_LENGTH));
+	packet.Write(response, SAMPRakNet::AUTH_RESPONSE_LENGTH);
+	SendImmediate(reinterpret_cast<char*>(packet.GetData()), packet.GetNumberOfBitsUsed(), SYSTEM_PRIORITY, RELIABLE, 0, remoteSystem->playerId, false, false, RakNet::GetTimeNS());
+	return true;
+}
+
+bool RakPeer::HandleConnectionResponse(const PlayerID playerId, const char* data, int length)
+{
+	if (data == 0 || length <= 0)
+		return false;
+
+	const unsigned char packetId = (unsigned char)data[0];
+	// This build never accepts incoming connections, even while an outgoing request is pending.
+	if (packetId == ID_OPEN_CONNECTION_REQUEST && length == 3)
+		return true;
+
+	const bool cookie = packetId == ID_OPEN_CONNECTION_COOKIE && length == 3;
+	const bool rejected = length <= 2 && (packetId == ID_CONNECTION_ATTEMPT_FAILED
+		|| packetId == ID_CONNECTION_BANNED || packetId == ID_NO_FREE_INCOMING_CONNECTIONS);
+	if (!cookie && !rejected)
+		return false;
+
+	bool found = false;
+	RequestedConnectionStruct* first = requestedConnectionList.ReadLock();
+	RequestedConnectionStruct* request = first;
+	while (request)
+	{
+		if (request->actionToTake == RequestedConnectionStruct::CONNECT && request->playerId == playerId)
+		{
+			found = true;
+			if (cookie)
+				break;
+
+			delete [] request->data;
+			request->data = 0;
+			if (request == first)
+			{
+				requestedConnectionList.ReadUnlock();
+				first = requestedConnectionList.ReadLock();
+				request = first;
+			}
+			else
+			{
+				request->playerId = UNASSIGNED_PLAYER_ID;
+				request = requestedConnectionList.ReadLock();
+			}
+			continue;
+		}
+		request = requestedConnectionList.ReadLock();
+	}
+	if (first)
+		requestedConnectionList.CancelReadLock(first);
+
+	if (!found)
+		return true;
+
+	for (unsigned i = 0; i < messageHandlerList.Size(); ++i)
+		messageHandlerList[i]->OnDirectSocketReceive(data, length * 8, playerId);
+
+	if (cookie)
+	{
+		const uint16_t value = ((uint16_t)(unsigned char)data[1]
+			| ((uint16_t)(unsigned char)data[2] << 8)) ^ SAMPRakNet::SAMP_PETARDED;
+		char response[3];
+		response[0] = ID_OPEN_CONNECTION_REQUEST;
+		response[1] = (char)(value & 0xFF);
+		response[2] = (char)(value >> 8);
+		for (unsigned i = 0; i < messageHandlerList.Size(); ++i)
+			messageHandlerList[i]->OnDirectSocketSend(response, sizeof(response) * 8, playerId);
+		SocketLayer::Instance()->SendTo(connectionSocket, response, sizeof(response), playerId.binaryAddress, playerId.port);
+	}
+	else
+	{
+		Packet* packet = AllocPacket(1);
+		packet->data[0] = packetId;
+		packet->bitSize = 8;
+		packet->playerId = playerId;
+		packet->playerIndex = (PlayerIndex)-1;
+		AddPacketToProducer(packet);
+	}
+	return true;
+}
+#endif
+
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 void RakPeer::NotifyAndFlagForDisconnect(const PlayerID playerId, bool performImmediate, unsigned char orderingChannel)
 {
@@ -2834,7 +2953,11 @@ RakPeer::RemoteSystemStruct * RakPeer::AssignPlayerIDToRemoteSystemList( const P
 	RakAssert(playerId!=UNASSIGNED_PLAYER_ID);
 
 	// Check if maximum number of peers is reached .. without looping them.
+#ifndef OPENMP_CLIENT_BUILD
 	if (activePeersCount >= maximumNumberOfPeers - reservedSlots)
+#else
+	if (activePeersCount >= maximumNumberOfPeers)
+#endif
 	{
 		return 0;
 	}
@@ -3488,7 +3611,9 @@ void RakPeer::CloseConnectionInternal( const PlayerID target, bool sendDisconnec
 	if ( remoteSystemList == 0 || endThreads == true )
 		return;
 
+#ifndef OPENMP_CLIENT_BUILD
 	SAMPRakNet::ResetOmpPlayerConfiguration(target);
+#endif
 
 	if (sendDisconnectionNotification)
 	{
@@ -3509,7 +3634,9 @@ void RakPeer::CloseConnectionInternal( const PlayerID target, bool sendDisconnec
 					remoteSystemList[ i ].isActive=false;
 					-- activePeersCount;
 
+#ifndef OPENMP_CLIENT_BUILD
 					SAMPRakNet::SetRequestingConnection(target.binaryAddress, false);
+#endif
 
 					// Reserve this reliability layer for ourselves
 					//remoteSystemList[ i ].playerId = UNASSIGNED_PLAYER_ID;
@@ -3878,6 +4005,7 @@ namespace RakNet
 	
 	}
 
+#ifndef OPENMP_CLIENT_BUILD
 	bool __stdcall ProcessBan(RakPeer* rakPeer, PlayerID playerId, const char* data, const int length)
 	{
 		if (rakPeer->IsBanned(rakPeer->PlayerIDToDottedIP(playerId)))
@@ -3898,6 +4026,7 @@ namespace RakNet
 
 		return false;
 	}
+#endif
 
 	// --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 	#ifdef _WIN32
@@ -3906,8 +4035,13 @@ namespace RakNet
 	void ProcessNetworkPacket( const unsigned int binaryAddress, const unsigned short port, const char *data, const int length, RakPeer *rakPeer )
 	#endif
 	{
+		if (data == 0 || length <= 0)
+			return;
+
+#ifndef OPENMP_CLIENT_BUILD
 		static RakNetTime minConnectionTick;
 		static RakNetTime minConnectionLogTick;
+#endif
 
 		Packet *packet;
 		PlayerID playerId;
@@ -3916,6 +4050,10 @@ namespace RakNet
 		playerId.binaryAddress = binaryAddress;
 		playerId.port = port;
 
+#ifdef OPENMP_CLIENT_BUILD
+		if (rakPeer->HandleConnectionResponse(playerId, data, length))
+			return;
+#else
 		const bool needsBanCheck = (data[0] == ID_OPEN_CONNECTION_REQUEST || data[0] == ID_OPEN_CONNECTION_REPLY || data[0] == ID_CONNECTION_ATTEMPT_FAILED);
 
 	#if !defined(_COMPATIBILITY_1)
@@ -3924,6 +4062,7 @@ namespace RakNet
 			return;
 		}
 	#endif
+#endif
 
 		// We didn't check this datagram to see if it came from a connected system or not yet.
 		// Therefore, this datagram must be under 17 bits - otherwise it may be normal network traffic as the min size for a raknet send is 17 bits
@@ -4074,20 +4213,25 @@ namespace RakNet
 		// Therefore, this datagram must be under 17 bits - otherwise it may be normal network traffic as the min size for a raknet send is 17 bits
 		else if ((unsigned char)(data)[0] == ID_OPEN_CONNECTION_REQUEST && length == sizeof(unsigned char)*3)
 		{
+#ifndef OPENMP_CLIENT_BUILD
 			if (!SAMPRakNet::OnConnectionRequest(rakPeer->connectionSocket, playerId, data, minConnectionTick, minConnectionLogTick))
 			{
 				return;
 			}
+#endif
 
 			for (i=0; i < rakPeer->messageHandlerList.Size(); i++)
 				rakPeer->messageHandlerList[i]->OnDirectSocketReceive(data, length*8, playerId);
 
 			// If this guy is already connected and they initiated the connection, ignore the connection request
 			RakPeer::RemoteSystemStruct *rss = rakPeer->GetRemoteSystemFromPlayerID( playerId, true, true );
+#ifndef OPENMP_CLIENT_BUILD
 			static unsigned int s_uiLastProcessedBinaryAddr = 0;
 			static unsigned int s_uiLastProcessedConnTick = 0;
+#endif
 			if (rss==0 || rss->weInitiatedTheConnection==true)
 			{
+#ifndef OPENMP_CLIENT_BUILD
 				if (rakPeer->GetNumberOfUnverifiedInstances(binaryAddress) > 30)
 				{
 					SAMPRakNet::GetCore()->printLn("Blocking %s due to a 'server full' attack (1)", playerId.ToString());
@@ -4103,6 +4247,7 @@ namespace RakNet
 					rakPeer->AddToBanList(rakPeer->PlayerIDToDottedIP(playerId), 120000);
 					return;
 				}
+#endif
 
 
 
@@ -4113,8 +4258,10 @@ namespace RakNet
 				unsigned char c[2];
 				if (rss) // If this guy is already connected remote system will be 0
 				{
+#ifndef OPENMP_CLIENT_BUILD
 					s_uiLastProcessedBinaryAddr = playerId.binaryAddress;
 					s_uiLastProcessedConnTick = RakNet::GetTime();
+#endif
 					c[0] = ID_OPEN_CONNECTION_REPLY;
 				}
 				else
@@ -4126,10 +4273,12 @@ namespace RakNet
 					rakPeer->messageHandlerList[i]->OnDirectSocketSend((char*)&c, 16, playerId);
 				SocketLayer::Instance()->SendTo( rakPeer->connectionSocket, (char*)&c, 2, playerId.binaryAddress, playerId.port );
 
+#ifndef OPENMP_CLIENT_BUILD
 				if (rss)
 				{
 					SAMPRakNet::SetRequestingConnection(binaryAddress, true);
 				}
+#endif
 
 				return;
 			}
@@ -4191,6 +4340,7 @@ namespace RakNet
 				}
 			}
 
+#ifndef OPENMP_CLIENT_BUILD
 			if (shouldBanPeer && playerId.binaryAddress != LOCALHOST && GetTime() > SAMPRakNet::GetGracePeriod())
 			{
 				const char* playerIp = rakPeer->PlayerIDToDottedIP(playerId);
@@ -4206,13 +4356,16 @@ namespace RakNet
 
 				rakPeer->CloseConnectionInternal(playerId, false, true, 0);
 			}
+#endif
 		}
 		else
 		{
+#ifndef OPENMP_CLIENT_BUILD
 			if (ProcessBan(rakPeer, playerId, data, length))
 			{
 				return;
 			}
+#endif
 
 			for (i=0; i < rakPeer->messageHandlerList.Size(); i++)
 				rakPeer->messageHandlerList[i]->OnDirectSocketReceive(data, length*8, playerId);
@@ -4322,7 +4475,11 @@ namespace RakNet
 					if ( errorCode != 0 && endThreads == false )
 					{
 	#ifdef _DO_PRINTF
+#ifndef OPENMP_CLIENT_BUILD
 						SAMPRakNet::GetCore()->printLn( "Server RecvFrom critical failure!" );
+#else
+						printf( "Server RecvFrom critical failure!\n" );
+#endif
 	#endif
 						// Some kind of critical error
 						// peer->isRecvfromThreadActive=false;
@@ -4444,7 +4601,7 @@ namespace RakNet
 
 				rcs->requestsMade++;
 				rcs->nextRequestTime=timeMS+1000;
-				char c[3];
+				char c[3] = { 0 };
 				c[0] = ID_OPEN_CONNECTION_REQUEST;
 				c[1] = 0; // Pad - apparently some routers block 1 byte packets
 
@@ -4544,10 +4701,12 @@ namespace RakNet
 					}
 					// else connection shutting down, don't bother telling the user
 
+#ifndef OPENMP_CLIENT_BUILD
 	#ifdef _DO_PRINTF
 					const char* ipPort = playerId.ToString(true);
 					SAMPRakNet::GetCore()->printLn("Connection dropped for player %s", ipPort);
 	#endif
+#endif
 					CloseConnectionInternal( playerId, false, true, 0 );
 					continue;
 				}
@@ -4582,6 +4741,7 @@ namespace RakNet
 				// Ping this guy if it is time to do so
 				if ( remoteSystem->connectMode==RemoteSystemStruct::CONNECTED )
 				{
+#ifndef OPENMP_CLIENT_BUILD
 					// Taken from SA-MP 0.3.7 changes
 					if (!remoteSystem->isLogon)
 					{
@@ -4594,6 +4754,7 @@ namespace RakNet
 							continue;
 						}
 					}
+#endif
 
 					if (timeMS > remoteSystem->nextPingTime && (occasionalPing || remoteSystem->lowestPing == (unsigned short)-1))
 					{
@@ -4658,9 +4819,12 @@ namespace RakNet
 					{
 						if ( (unsigned char)(data)[0] == ID_CONNECTION_REQUEST )
 						{
+#ifndef OPENMP_CLIENT_BUILD
 							ParseConnectionRequestPacket(remoteSystem, playerId, (const char*)data, byteSize);
+#endif
 							delete [] data;
 						}
+#ifndef OPENMP_CLIENT_BUILD
 						else if ((unsigned char)(data)[0] != ID_AUTH_KEY || !ParseConnectionAuthPacket(remoteSystem, playerId, data, byteSize))
 						{
 							if ((unsigned char)(data)[0] == ID_RPC && remoteSystem->sampData.unverifiedRPCs++ < MAX_UNVERIFIED_RPCS)
@@ -4692,6 +4856,15 @@ namespace RakNet
 									delete[] data;
 							}
 						}
+#else
+						else
+						{
+							CloseConnectionInternal(playerId, false, true, 0);
+
+							if (data)
+								delete[] data;
+						}
+#endif
 					}
 					else
 					{
@@ -4701,8 +4874,10 @@ namespace RakNet
 						{
 							// 04/27/06 This is wrong.  With cross connections, we can both have initiated the connection are in state REQUESTED_CONNECTION
 							// 04/28/06 Downgrading connections from connected will close the connection due to security at ((remoteSystem->connectMode!=RemoteSystemStruct::CONNECTED && time > remoteSystem->connectionTime && time - remoteSystem->connectionTime > 10000))
+#ifndef OPENMP_CLIENT_BUILD
 							if (remoteSystem->connectMode!=RemoteSystemStruct::CONNECTED)
 								ParseConnectionRequestPacket(remoteSystem, playerId, (const char*)data, byteSize);
+#endif
 							delete [] data;
 						}
 						else if ( (unsigned char) data[ 0 ] == ID_NEW_INCOMING_CONNECTION && byteSize == sizeof(unsigned char)+sizeof(unsigned int)+sizeof(unsigned short) )
@@ -4717,7 +4892,9 @@ namespace RakNet
 								playerId==myPlayerId) // local system connect
 							{
 
+#ifndef OPENMP_CLIENT_BUILD
 								SAMPRakNet::SetRequestingConnection(playerId.binaryAddress, false);
+#endif
 
 								remoteSystem->connectMode=RemoteSystemStruct::CONNECTED;
 								PingInternal( playerId, true );
@@ -4913,7 +5090,9 @@ namespace RakNet
 									AESKey[ i ] = data[ 1 + i ] ^ ( ( unsigned char* ) ( message ) ) [ i ];
 
 								// Connect this player assuming we have open slots
+#ifndef OPENMP_CLIENT_BUILD
 								OnConnectionRequest( remoteSystem, AESKey, true );
+#endif
 							}
 							delete [] data;
 						}
@@ -5018,12 +5197,23 @@ namespace RakNet
 								// Tell the remote system the connection failed
 								NotifyAndFlagForDisconnect(playerId, true, 0);
 	#ifdef _DO_PRINTF
+#ifndef OPENMP_CLIENT_BUILD
 								SAMPRakNet::GetCore()->printLn( "Error: Got a connection accept when we didn't request the connection." );
+#else
+								printf( "Error: Got a connection accept when we didn't request the connection.\n" );
+#endif
 	#endif
 								if (data)
 									delete [] data;
 							}
 						}
+#ifdef OPENMP_CLIENT_BUILD
+						else if (data[0] == ID_AUTH_KEY)
+						{
+							HandleAuthKey(remoteSystem, data, bitSize);
+							delete[] data;
+						}
+#endif
 						else if (data[0] == (unsigned char)ID_CONNECTION_LOST)
 						{
 							// Do nothing - packet is received through network.

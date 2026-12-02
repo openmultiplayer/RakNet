@@ -24,7 +24,9 @@ typedef int SOCKET;
 
 #define MAX_AUTH_RESPONSE_LEN (64)
 
+#ifndef OPENMP_CLIENT_BUILD
 #include "../../Server/Components/LegacyNetwork/Query/query.hpp"
+#endif
 
 #include "Include/raknet/NetworkTypes.h"
 #include "Include/raknet/GetTime.h"
@@ -92,6 +94,7 @@ public:
 		}
 	};
 
+#ifndef OPENMP_CLIENT_BUILD
 	static void Init(ICore* core)
 	{
 		core_ = core;
@@ -120,9 +123,6 @@ public:
 	static void SeedCookie();
 	static uint16_t GetCookie(unsigned int address);
 
-	static void SetTimeout(unsigned int timeout) { timeout_ = timeout; }
-	static unsigned int GetTimeout() { return timeout_; }
-
 	static void SetQuery(Query* query) { query_ = query; }
 
 	static void SetLogCookies(bool log) { logCookies_ = log; }
@@ -145,9 +145,6 @@ public:
 
 	static void SetGracePeriod(unsigned int time) { gracePeriod_ = RakNet::GetTime() + time; }
 	static RakNet::RakNetTime GetGracePeriod() { return gracePeriod_; }
-
-	static void SetMinimumSendBitsPerSecond(float bps) { minimumSendBitsPerSecond_ = bps; }
-	static inline float GetMinimumSendBitsPerSecond() { return minimumSendBitsPerSecond_; }
 
 	static ICore* GetCore() { return core_; }
 
@@ -232,23 +229,40 @@ public:
 		const char* data,
 		RakNet::RakNetTime& minConnectionTick,
 		RakNet::RakNetTime& minConnectionLogTick);
+#else
+	static constexpr unsigned int AUTH_RESPONSE_LENGTH = 40;
+	static bool GenerateAuthResponse(const char* challenge, unsigned int length, char (&output)[AUTH_RESPONSE_LENGTH + 1]);
+
+	// Output must not overlap src and must have MAXIMUM_MTU_SIZE bytes, including the checksum.
+	static bool Encrypt(uint8_t const* src, int len, uint16_t port, uint8_t* output);
+#endif
+
+	static void SetTimeout(unsigned int timeout) { timeout_ = timeout; }
+	static unsigned int GetTimeout() { return timeout_; }
+
+	static void SetMinimumSendBitsPerSecond(float bps) { minimumSendBitsPerSecond_ = bps; }
+	static inline float GetMinimumSendBitsPerSecond() { return minimumSendBitsPerSecond_; }
+
 
 private:
+#ifndef OPENMP_CLIENT_BUILD
 	static uint8_t decryptBuffer_[MAXIMUM_MTU_SIZE];
 	static uint8_t encryptBuffer_[MAXIMUM_MTU_SIZE];
 	static uint32_t token_;
 	static uint16_t portNumber;
 	static Query* query_;
-	static unsigned int timeout_;
 	static bool logCookies_;
 	static unsigned int minConnectionTime_;
 	static unsigned int messagesLimit_;
 	static unsigned int messageHoleLimit_;
 	static unsigned int acksLimit_;
 	static unsigned int networkLimitsBanTime_;
-	static float minimumSendBitsPerSecond_;
 	static ICore* core_;
 	static FlatHashSet<uint32_t> incomingConnections_;
 	static RakNet::RakNetTime gracePeriod_;
 	static FlatHashMap<PlayerAddressHash, OmpPlayerEncryptionData> ompPlayers_;
+#endif
+
+	static unsigned int timeout_;
+	static float minimumSendBitsPerSecond_;
 };
